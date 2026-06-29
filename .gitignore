@@ -1,0 +1,13 @@
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Python (für cc-token-check bei lokalen Tests)
+__pycache__/
+*.pyc
+
+# Lokale Overrides
+.env
+.env.local

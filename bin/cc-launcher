@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# cc-launcher — Tier-getrennter Claude-Code-Wrapper.
+#
+# Startet claude direkt (ohne ollama launch). Setzt alle Env-Vars
+# selbst. Legt beim ersten Aufruf einen Symlink unter ~/.local/bin/
+# an, falls das claude-Binary dort fehlt.
+#
+# Aufruf:
+#   cc                                # defaults
+#   cc --resume                       # weitergabe an claude
+#   OPUS_MODEL=... cc                 # env-override pro tier
+set -euo pipefail
+
+BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+CLAUDE_TARGET="${CLAUDE_TARGET:-$HOME/.local/share/claude/versions/2.1.195}"
+CLAUDE_LINK="$BIN_DIR/claude"
+
+# Auto-Link: legt ~/.local/bin/claude als Symlink auf CLAUDE_TARGET an,
+# falls noch nicht vorhanden. Idempotent — überschreibt nichts.
+ensure_claude_link() {
+    if [[ -e "$CLAUDE_LINK" || -L "$CLAUDE_LINK" ]]; then
+        return 0
+    fi
+    if [[ ! -e "$CLAUDE_TARGET" ]]; then
+        echo "cc-launcher: claude-Binary nicht gefunden unter $CLAUDE_TARGET" >&2
+        echo "  Setze CLAUDE_TARGET=<pfad-zum-binary> und rufe erneut auf." >&2
+        return 0
+    fi
+    mkdir -p "$BIN_DIR"
+    ln -s "$CLAUDE_TARGET" "$CLAUDE_LINK"
+    echo "cc-launcher: Symlink angelegt: $CLAUDE_LINK -> $CLAUDE_TARGET" >&2
+}
+
+ensure_claude_link
+
+# PATH so erweitern, dass unser Link gefunden wird, bevor das System-claude
+export PATH="$BIN_DIR:$PATH"
+
+OPUS_MODEL="${OPUS_MODEL:-glm-5.2:cloud}"
+SONNET_MODEL="${SONNET_MODEL:-minimax-m3:cloud}"
+HAIKU_MODEL="${HAIKU_MODEL:-minimax-m3:cloud}"
+SUBAGENT_MODEL="${SUBAGENT_MODEL:-minimax-m3:cloud}"
+
+export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-http://127.0.0.1:11434}"
+export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-ollama}"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$OPUS_MODEL"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$SONNET_MODEL"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$HAIKU_MODEL"
+export CLAUDE_CODE_SUBAGENT_MODEL="$SUBAGENT_MODEL"
+export ANTHROPIC_API_KEY=""
+export CLAUDE_CODE_ATTRIBUTION_HEADER=0
+
+exec claude "$@"

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# cc-token-check — Token-Verhältnis pro Modell für eine Claude-Code-Session.
+#
+# Verwendung:
+#   Aus Claude Code (automatisch):
+#     cc-token-check           # nimmt CLAUDE_CODE_SESSION_ID aus dem Env
+#   Mit expliziter Session-ID:
+#     cc-token-check <uuid>    # liest die entsprechende Session-JSONL
+#   Aggregiert über alle Sessions:
+#     cc-token-check --all
+#
+# Liest die Session-JSONL (~/.claude/projects/<dir>/<uuid>.jsonl), summiert
+# input_tokens und output_tokens pro Modell, gibt eine Übersicht aus.
+
+set -euo pipefail
+
+# Session-ID bestimmen: Argument > Env-Var > Fehler
+if [[ "${1:-}" == "--all" ]]; then
+    MODE="all"
+    SESSION_ID=""
+elif [[ -n "${1:-}" ]]; then
+    SESSION_ID="$1"
+    MODE="single"
+elif [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+    SESSION_ID="$CLAUDE_CODE_SESSION_ID"
+    MODE="single"
+else
+    echo "cc-token-check: keine Session-ID." >&2
+    echo "  Aufruf: cc-token-check <session-uuid>   (oder CLAUDE_CODE_SESSION_ID setzen)" >&2
+    echo "          cc-token-check --all             (alle Sessions aggregieren)" >&2
+    exit 2
+fi
+
+python3 - "$MODE" "$SESSION_ID" <<'PY'
+import json, os, glob, sys
+from collections import defaultdict
+
+mode = sys.argv[1]
+session_id = sys.argv[2]
+
+# Pro Modell: (input, output, cache_read, cache_creation)
+totals = defaultdict(lambda: [0, 0, 0, 0])
+session_count = 0
+
+if mode == "single":
+    # Finde die Session-JSONL über alle Projektverzeichnisse
+    candidates = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl"))
+    if not candidates:
+        print(f"cc-token-check: Session-JSONL für {session_id} nicht gefunden.", file=sys.stderr)
+        sys.exit(2)
+    paths = candidates
+else:
+    paths = glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl"))
+    # Deduplizieren, falls dieselbe Session in mehreren Projekten liegt
+    seen = set()
+    paths = [p for p in paths if not (p in seen or seen.add(p))]
+
+for path in paths:
+    session_count += 1
+    with open(path) as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if d.get("type") != "assistant":
+                continue
+            msg = d.get("message", {})
+            model = msg.get("model", "unknown")
+            usage = msg.get("usage", {})
+            totals[model][0] += usage.get("input_tokens", 0) or 0
+            totals[model][1] += usage.get("output_tokens", 0) or 0
+            totals[model][2] += usage.get("cache_read_input_tokens", 0) or 0
+            totals[model][3] += usage.get("cache_creation_input_tokens", 0) or 0
+
+total_in = sum(t[0] for t in totals.values())
+total_out = sum(t[1] for t in totals.values())
+
+header = f"Session: {session_id}" if mode == "single" else f"Alle Sessions ({session_count} Stück)"
+print(header)
+print()
+print(f"{'Modell':<20} {'Input':>14} {'Output':>12} {'%Input':>8} {'%Output':>8}")
+print("-" * 66)
+# Sortiert nach Input absteigend
+for model, (inp, out, cr, cc) in sorted(totals.items(), key=lambda x: -x[1][0]):
+    pct_in = (inp / total_in * 100) if total_in else 0
+    pct_out = (out / total_out * 100) if total_out else 0
+    print(f"{model:<20} {inp:>14,} {out:>12,} {pct_in:>7.1f}% {pct_out:>7.1f}%")
+print("-" * 66)
+print(f"{'TOTAL':<20} {total_in:>14,} {total_out:>12,}")
+print()
+
+# Separater Fokus: minimax vs. glm
+focus = {m: totals[m] for m in totals if "minimax" in m or "glm" in m}
+if focus and total_in:
+    focus_in = sum(t[0] for t in focus.values())
+    pct = focus_in / total_in * 100
+    print(f"minimax + glm Anteil am Total: {focus_in:,} input ({pct:.1f}%)")
+    glm_in = totals.get("glm-5.2", [0,0,0,0])[0]
+    mx_in = totals.get("minimax-m3", [0,0,0,0])[0]
+    if mx_in + glm_in:
+        glm_pct = glm_in / (mx_in + glm_in) * 100
+        print(f"glm-5.2 Anteil an (minimax+glm): {glm_pct:.1f}%   (Ziel: <5%)")
+PY
